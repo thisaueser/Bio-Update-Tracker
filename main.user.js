@@ -2,7 +2,7 @@
 // @name         Bio Update Tracker
 // @name:zh      bio更新检测
 // @namespace    https://www.bondageprojects.com/
-// @version      1.0.0
+// @version      1.0.1
 // @description  （重要提示：需要启用 WCE 的 “保存并浏览已知的个人资料（需要刷新）” 选项）自动提醒查看bio的更新，并高亮显示变化部分
 // @author       Wuhu
 // @match        https://bondageprojects.elementfx.com/*
@@ -14,6 +14,8 @@
 // @require      https://unpkg.com/idb@8.0.3/build/umd.js
 // @run-at       document-end
 // @grant        none
+// @updateURL    https://raw.githubusercontent.com/thisaueser/Bio-Update-Tracker/main/main.user.js
+// @downloadURL  https://raw.githubusercontent.com/thisaueser/Bio-Update-Tracker/main/main.user.js
 // ==/UserScript==
 
 (function () {
@@ -530,7 +532,7 @@
         const mod = window.bcModSdk.registerMod({
             name: 'Bio Update Tracker',
             fullName: 'Bio Update Tracker',
-            version: '1.0.0',
+            version: '1.0.1',
             repository: 'https://github.com/thisaueser/Bio-Update-Tracker'
         });
 
