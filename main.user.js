@@ -284,7 +284,7 @@
     <div class="header">
         <div>Diff Viewer</div>
         <div>
-        <span class="theme" id="themeBtn">ߌ</span>
+        <span class="theme" id="themeBtn">🌓</span>
         <span class="close" id="closeBtn">✕</span>
         </div>
     </div>
