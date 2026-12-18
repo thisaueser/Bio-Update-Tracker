@@ -2,7 +2,7 @@
 // @name         Bio Update Tracker
 // @name:zh      bio更新检测
 // @namespace    https://www.bondageprojects.com/
-// @version      1.0.1
+// @version      1.0.3
 // @description  （重要提示：需要启用 WCE 的 “保存并浏览已知的个人资料（需要刷新）” 选项）自动提醒查看bio的更新，并高亮显示变化部分
 // @author       Wuhu
 // @match        https://bondageprojects.elementfx.com/*
@@ -214,6 +214,8 @@
     inset: 0;
     background: var(--bg);
     color: var(--fg);
+    /* BC R135 将游戏基准字号移至 <html>；弹窗固定使用浏览器默认字号，避免继承游戏大字号。 */
+    font-size: medium;
     font-family: monospace;
     display: flex;
     flex-direction: column;
@@ -282,7 +284,7 @@
     <div class="header">
         <div>Diff Viewer</div>
         <div>
-        <span class="theme" id="themeBtn">🌓</span>
+        <span class="theme" id="themeBtn">ߌ</span>
         <span class="close" id="closeBtn">✕</span>
         </div>
     </div>
@@ -491,31 +493,36 @@
     }
 
     async function compareBio(db, char) {
-        const oldData = await db.get('profiles', char.MemberNumber);
-        if (!oldData) return;
+        try {
+            const oldData = await db.get('profiles', char.MemberNumber);
+            if (!oldData) return;
 
-        const oldDesc = extractDescription(oldData) || '';
-        const newRaw = char.Description || '';
-        const newDesc = decompressIfNeeded(newRaw) ?? newRaw;
+            const oldDesc = extractDescription(oldData) || '';
+            const newRaw = char.Description || '';
+            const newDesc = decompressIfNeeded(newRaw) ?? newRaw;
 
-        if (oldDesc === newDesc) return;
+            if (oldDesc === newDesc) return;
 
-        const name = char.Nickname || char.Name;
+            const name = char.Nickname || char.Name;
 
-        const line = document.createElement('span');
-        line.textContent = `bio更新：${name} (${char.MemberNumber})   `;
+            const line = document.createElement('span');
+            line.textContent = `bio更新：${name} (${char.MemberNumber})   `;
 
-        const link = document.createElement('a');
-        link.textContent = '查看变化';
-        link.href = '#';
+            const link = document.createElement('a');
+            link.textContent = '查看变化';
+            link.href = '#';
 
-        link.addEventListener('click', (e) => {
-            e.preventDefault();
-            DiffPro.show(oldDesc, newDesc);
-        });
+            link.addEventListener('click', (e) => {
+                e.preventDefault();
+                DiffPro.show(oldDesc, newDesc);
+            });
 
-        line.appendChild(link);
-        fbcChatNotify([line]);
+            line.appendChild(link);
+            fbcChatNotify([line]);
+        } catch (e) {
+            // IndexedDB 读取失败不应产生未处理的 Promise rejection。
+            console.warn('[BioTracker] 读取个人资料失败:', e);
+        }
     }
 
     // SDK 初始化
@@ -525,22 +532,25 @@
             setTimeout(waitForSdk, 1000);
             return;
         }
-        init();
+        init().catch(e => console.error('[BioTracker] 初始化失败:', e));
     }
 
     async function init() {
         const mod = window.bcModSdk.registerMod({
             name: 'Bio Update Tracker',
             fullName: 'Bio Update Tracker',
-            version: '1.0.1',
+            version: '1.0.3',
             repository: 'https://github.com/thisaueser/Bio-Update-Tracker'
         });
 
         const db = await idb.openDB('bce-past-profiles');
+        // 主页面或账号 iframe 被关闭/移除时释放连接。
+        window.addEventListener('pagehide', event => { if (!event.persisted) db.close(); });
 
         function handleCharacter(char) {
+            if (!char || typeof char.MemberNumber !== 'number') return;
             if (shouldProcess(char.MemberNumber)) {
-                compareBio(db, char);
+                void compareBio(db, char);
             }
         }
 
