@@ -14,6 +14,8 @@
 // @require      https://unpkg.com/idb@8.0.3/build/umd.js
 // @run-at       document-end
 // @grant        none
+// @updateURL    https://raw.githubusercontent.com/thisaueser/Bio-Update-Tracker/main/main.user.js
+// @downloadURL  https://raw.githubusercontent.com/thisaueser/Bio-Update-Tracker/main/main.user.js
 // ==/UserScript==
 
 (function () {
