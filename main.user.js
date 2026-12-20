@@ -2,7 +2,7 @@
 // @name         Bio Update Tracker
 // @name:zh      bio更新检测
 // @namespace    https://www.bondageprojects.com/
-// @version      1.0.3
+// @version      1.0.5
 // @description  （重要提示：需要启用 WCE 的 “保存并浏览已知的个人资料（需要刷新）” 选项）自动提醒查看bio的更新，并高亮显示变化部分
 // @author       Wuhu
 // @match        https://bondageprojects.elementfx.com/*
@@ -14,8 +14,6 @@
 // @require      https://unpkg.com/idb@8.0.3/build/umd.js
 // @run-at       document-end
 // @grant        none
-// @updateURL    https://raw.githubusercontent.com/thisaueser/Bio-Update-Tracker/main/main.user.js
-// @downloadURL  https://raw.githubusercontent.com/thisaueser/Bio-Update-Tracker/main/main.user.js
 // ==/UserScript==
 
 (function () {
@@ -467,16 +465,24 @@
 
     // Bio逻辑
 
+    // 按成员和 Bio 内容去重：同一角色可能同时经过 ChatRoomSyncCharacter
+    // 与批量 ChatRoomSync；相同内容只比较一次，不会吞掉紧接着到来的新 Bio。
     const processedMap = new Map();
     const CACHE_TIME = 10000;
 
-    function shouldProcess(memberNumber) {
+    function getBioFingerprint(char) {
+        const description = typeof char.Description === 'string' ? char.Description : '';
+        // 直接使用完整 Description，避免短 hash 碰撞导致漏报。
+        return description;
+    }
+
+    function shouldProcess(memberNumber, fingerprint) {
         const now = Date.now();
-        const last = processedMap.get(memberNumber);
-
-        if (last && now - last < CACHE_TIME) return false;
-
-        processedMap.set(memberNumber, now);
+        const previous = processedMap.get(memberNumber);
+        if (previous && previous.fingerprint === fingerprint && now - previous.time < CACHE_TIME) {
+            return false;
+        }
+        processedMap.set(memberNumber, { fingerprint, time: now });
         return true;
     }
 
@@ -539,7 +545,7 @@
         const mod = window.bcModSdk.registerMod({
             name: 'Bio Update Tracker',
             fullName: 'Bio Update Tracker',
-            version: '1.0.3',
+            version: '1.0.5',
             repository: 'https://github.com/thisaueser/Bio-Update-Tracker'
         });
 
@@ -549,30 +555,52 @@
 
         function handleCharacter(char) {
             if (!char || typeof char.MemberNumber !== 'number') return;
-            if (shouldProcess(char.MemberNumber)) {
-                void compareBio(db, char);
+            const snapshot = {
+                MemberNumber: char.MemberNumber,
+                Name: char.Name,
+                Nickname: char.Nickname,
+                Description: typeof char.Description === 'string' ? char.Description : ''
+            };
+            const fingerprint = getBioFingerprint(snapshot);
+            if (shouldProcess(snapshot.MemberNumber, fingerprint)) {
+                // compareBio 自身捕获 IndexedDB 错误，不把异步异常抛回游戏 Hook。
+                void compareBio(db, snapshot);
             }
         }
 
-        try {
-            mod.hookFunction('ChatRoomSyncSingle', 12, (args, next) => {
-                const data = args[0];
-                if (data?.Character) handleCharacter(data.Character);
-                return next(args);
-            });
-        } catch (e) {
-            console.warn('Hook ChatRoomSyncSingle 失败:', e);
+        function hookCharacterUpdate(functionName, getCharacters) {
+            try {
+                mod.hookFunction(functionName, 12, (args, next) => {
+                    try {
+                        const characters = getCharacters(args[0]);
+                        for (const char of characters) handleCharacter(char);
+                    } catch (e) {
+                        console.warn(`[BioTracker] ${functionName} 数据处理失败:`, e);
+                    }
+                    // 插件只旁听同步数据，始终原样继续游戏 Hook 链。
+                    return next(args);
+                });
+                console.log(`[BioTracker] Hook ${functionName} 已安装`);
+            } catch (e) {
+                console.warn(`[BioTracker] Hook ${functionName} 失败:`, e);
+            }
         }
 
-        try {
-            mod.hookFunction('ChatRoomSync', 12, (args, next) => {
-                const list = args[0]?.Character || [];
-                list.forEach(handleCharacter);
-                return next(args);
-            });
-        } catch (e) {
-            console.warn('Hook ChatRoomSync 失败:', e);
-        }
+        // BC 2026-11-29 !7050：单角色同步由 ChatRoomSyncCharacter 处理。
+        // ChatRoomSyncSingle 被保留为弃用兼容函数，但函数体为空；不要依赖它接收更新。
+        hookCharacterUpdate('ChatRoomSyncCharacter', data =>
+            data?.Character ? [data.Character] : []
+        );
+
+        // 新进房间时仍会收到整批角色数据。
+        hookCharacterUpdate('ChatRoomSync', data =>
+            Array.isArray(data?.Character) ? data.Character : []
+        );
+
+        // 仅为旧版 BC 保留旧入口；新版该函数为空，不会重复处理。
+        hookCharacterUpdate('ChatRoomSyncSingle', data =>
+            data?.Character ? [data.Character] : []
+        );
     }
 
     waitForSdk();
