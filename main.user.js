@@ -2,7 +2,7 @@
 // @name         Bio Update Tracker
 // @name:zh      bio更新检测
 // @namespace    https://www.bondageprojects.com/
-// @version      1.0.5
+// @version      1.0.6
 // @description  （重要提示：需要启用 WCE 的 “保存并浏览已知的个人资料（需要刷新）” 选项）自动提醒查看bio的更新，并高亮显示变化部分
 // @author       Wuhu
 // @match        https://bondageprojects.elementfx.com/*
@@ -467,24 +467,23 @@
 
     // Bio逻辑
 
-    // 按成员和 Bio 内容去重：同一角色可能同时经过 ChatRoomSyncCharacter
-    // 与批量 ChatRoomSync；相同内容只比较一次，不会吞掉紧接着到来的新 Bio。
-    const processedMap = new Map();
-    const CACHE_TIME = 10000;
+    // 只抑制“连续收到的相同 Bio”，不做永久去重或时间窗口去重。
+    // 因此 A -> B -> A -> B 会被视为四个连续状态变化，不会因为 B 曾经出现过而漏报。
+    // 同一份 Bio 经 ChatRoomSyncCharacter 和 ChatRoomSync 连续重复送达时，只比较一次。
+    const lastObservedBioMap = new Map();
 
     function getBioFingerprint(char) {
-        const description = typeof char.Description === 'string' ? char.Description : '';
-        // 直接使用完整 Description，避免短 hash 碰撞导致漏报。
-        return description;
+        const raw = char.Description;
+        // 与 compareBio 使用相同的解压规则，避免压缩格式差异造成重复比较。
+        return decompressIfNeeded(raw) ?? raw;
     }
 
     function shouldProcess(memberNumber, fingerprint) {
-        const now = Date.now();
-        const previous = processedMap.get(memberNumber);
-        if (previous && previous.fingerprint === fingerprint && now - previous.time < CACHE_TIME) {
-            return false;
-        }
-        processedMap.set(memberNumber, { fingerprint, time: now });
+        const previous = lastObservedBioMap.get(memberNumber);
+        if (previous === fingerprint) return false;
+
+        // 只记住最近一次观察到的状态；后续出现不同 Bio 后，旧状态即可再次触发。
+        lastObservedBioMap.set(memberNumber, fingerprint);
         return true;
     }
 
@@ -500,33 +499,35 @@
         return decompressed ?? raw;
     }
 
+    function notifyBioChange(char, oldDesc, newDesc) {
+        if (oldDesc === newDesc) return;
+
+        const name = char.Nickname || char.Name;
+        const line = document.createElement('span');
+        line.textContent = `bio更新：${name} (${char.MemberNumber})   `;
+
+        const link = document.createElement('a');
+        link.textContent = '查看变化';
+        link.href = '#';
+        link.addEventListener('click', (e) => {
+            e.preventDefault();
+            DiffPro.show(oldDesc, newDesc);
+        });
+
+        line.appendChild(link);
+        fbcChatNotify([line]);
+    }
+
+    // 第一次观察到该成员时，以 WCE 历史资料作为比较基线。
     async function compareBio(db, char) {
         try {
             const oldData = await db.get('profiles', char.MemberNumber);
             if (!oldData) return;
 
             const oldDesc = extractDescription(oldData) || '';
-            const newRaw = char.Description || '';
+            const newRaw = char.Description;
             const newDesc = decompressIfNeeded(newRaw) ?? newRaw;
-
-            if (oldDesc === newDesc) return;
-
-            const name = char.Nickname || char.Name;
-
-            const line = document.createElement('span');
-            line.textContent = `bio更新：${name} (${char.MemberNumber})   `;
-
-            const link = document.createElement('a');
-            link.textContent = '查看变化';
-            link.href = '#';
-
-            link.addEventListener('click', (e) => {
-                e.preventDefault();
-                DiffPro.show(oldDesc, newDesc);
-            });
-
-            line.appendChild(link);
-            fbcChatNotify([line]);
+            notifyBioChange(char, oldDesc, newDesc);
         } catch (e) {
             // IndexedDB 读取失败不应产生未处理的 Promise rejection。
             console.warn('[BioTracker] 读取个人资料失败:', e);
@@ -547,7 +548,7 @@
         const mod = window.bcModSdk.registerMod({
             name: 'Bio Update Tracker',
             fullName: 'Bio Update Tracker',
-            version: '1.0.5',
+            version: '1.0.6',
             repository: 'https://github.com/thisaueser/Bio-Update-Tracker'
         });
 
@@ -555,19 +556,44 @@
         // 主页面或账号 iframe 被关闭/移除时释放连接。
         window.addEventListener('pagehide', event => { if (!event.persisted) db.close(); });
 
+        // 每个成员单独串行处理，确保快速连续的 Bio 变化按收到顺序比较。
+        const processingMap = new Map();
+
         function handleCharacter(char) {
-            if (!char || typeof char.MemberNumber !== 'number') return;
+            // 部分同步包可能不包含 Description；不能把“字段缺失”误判成 Bio 被清空。
+            // 真正清空的 Bio 应由明确的空字符串表示，仍会正常参与比较。
+            if (!char || typeof char.MemberNumber !== 'number' ||
+                typeof char.Description !== 'string') return;
+
             const snapshot = {
                 MemberNumber: char.MemberNumber,
                 Name: char.Name,
                 Nickname: char.Nickname,
-                Description: typeof char.Description === 'string' ? char.Description : ''
+                Description: char.Description
             };
             const fingerprint = getBioFingerprint(snapshot);
-            if (shouldProcess(snapshot.MemberNumber, fingerprint)) {
-                // compareBio 自身捕获 IndexedDB 错误，不把异步异常抛回游戏 Hook。
-                void compareBio(db, snapshot);
-            }
+            const previousDescription = lastObservedBioMap.get(snapshot.MemberNumber);
+
+            // 只去掉连续重复的相同状态；A -> B -> A -> B 中每次状态转换都保留。
+            if (!shouldProcess(snapshot.MemberNumber, fingerprint)) return;
+
+            const previousTask = processingMap.get(snapshot.MemberNumber) || Promise.resolve();
+            const task = previousTask.catch(() => {}).then(async () => {
+                if (previousDescription === undefined) {
+                    // 本页面第一次见到该成员：与 WCE 保存的历史 Bio 比较。
+                    await compareBio(db, snapshot);
+                } else {
+                    // 后续同步直接与上一次收到的 Bio 比较，避免 WCE 写库时序吞掉中间变化。
+                    notifyBioChange(snapshot, previousDescription, fingerprint);
+                }
+            });
+
+            processingMap.set(snapshot.MemberNumber, task);
+            void task.catch(e => console.warn('[BioTracker] 处理 Bio 变化失败:', e)).finally(() => {
+                if (processingMap.get(snapshot.MemberNumber) === task) {
+                    processingMap.delete(snapshot.MemberNumber);
+                }
+            });
         }
 
         function hookCharacterUpdate(functionName, getCharacters) {
